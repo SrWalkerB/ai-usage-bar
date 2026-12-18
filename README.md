@@ -22,7 +22,7 @@ A small Windows tray app that shows how much of your **Codex** (ChatGPT), **Clau
 
 Download the latest installer (`.exe` or `.msi`) from the [Releases page](https://github.com/SrWalkerB/ai-usage-bar/releases), run it, and look for the icon in the system tray. The app updates itself when a new version is published.
 
-> Windows only for now.
+> Installers are Windows only for now. On Linux (tested on GNOME with the AppIndicator extension) it runs from source: see [Development](#development).
 
 ## Getting started
 

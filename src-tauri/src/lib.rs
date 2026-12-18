@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod linux_tray;
 mod providers;
 mod store;
 
@@ -14,12 +16,16 @@ use std::{
 use store::{Credential, ProviderId, Settings, Store};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent,
+};
+#[cfg(not(target_os = "linux"))]
+use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 const WINDOW_WIDTH: f64 = 300.0;
+#[cfg(not(target_os = "linux"))]
 const TRAY_ID: &str = "main";
 
 #[derive(Serialize, Clone)]
@@ -58,7 +64,7 @@ struct AppView {
     settings: Settings,
 }
 
-struct AppState {
+pub(crate) struct AppState {
     store: Mutex<Store>,
     results: Mutex<BTreeMap<ProviderId, ProviderResult>>,
     last_sync: Mutex<Option<i64>>,
@@ -66,11 +72,12 @@ struct AppState {
     claude_pending: Mutex<Option<claude::PendingAuth>>,
     codex_attempt: AtomicU64,
     /// Tray click position (physical px), used to anchor the popup.
-    tray_anchor: Mutex<Option<(i32, i32)>>,
+    pub(crate) tray_anchor: Mutex<Option<(i32, i32)>>,
     /// Logical height the UI last asked for; used for positioning because the
     /// native size may not be updated yet right after a resize.
     panel_height: Mutex<f64>,
     last_hidden: Mutex<Instant>,
+    last_shown: Mutex<Instant>,
     refresh_lock: tokio::sync::Mutex<()>,
     schedule_changed: tokio::sync::Notify,
 }
@@ -108,7 +115,15 @@ fn emit_view(app: &AppHandle) -> AppView {
     view
 }
 
-fn update_tray_tooltip(app: &AppHandle) {
+#[cfg(not(target_os = "linux"))]
+fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open", "Open / Abrir", true, None::<&str>)?;
+    let refresh = MenuItem::with_id(app, "refresh", "Refresh / Atualizar", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit / Sair", true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &refresh, &PredefinedMenuItem::separator(app)?, &quit])
+}
+
+fn update_tray(app: &AppHandle) {
     let state = app.state::<AppState>();
     let parts: Vec<String> = {
         let store = state.store.lock().unwrap();
@@ -124,6 +139,9 @@ fn update_tray_tooltip(app: &AppHandle) {
             .collect()
     };
     let text = if parts.is_empty() { "AI Usage Monitor".to_owned() } else { format!("AI Usage — {}", parts.join(" · ")) };
+    #[cfg(target_os = "linux")]
+    linux_tray::set_tooltip(app, text);
+    #[cfg(not(target_os = "linux"))]
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(text));
     }
@@ -177,11 +195,11 @@ async fn refresh_all(app: &AppHandle) -> AppView {
         }
         *state.last_sync.lock().unwrap() = Some(now);
     }
-    update_tray_tooltip(app);
+    update_tray(app);
     emit_view(app)
 }
 
-fn spawn_refresh(app: &AppHandle) {
+pub(crate) fn spawn_refresh(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         refresh_all(&app).await;
@@ -270,7 +288,7 @@ fn disconnect(app: AppHandle, provider: ProviderId) -> Result<AppView, String> {
     state.store.lock().unwrap().accounts.remove(&provider);
     state.results.lock().unwrap().remove(&provider);
     save_store(&state)?;
-    update_tray_tooltip(&app);
+    update_tray(&app);
     Ok(emit_view(&app))
 }
 
@@ -286,6 +304,7 @@ fn set_settings(app: AppHandle, mut settings: Settings) -> Result<AppView, Strin
     state.store.lock().unwrap().settings = settings;
     save_store(&state)?;
     state.schedule_changed.notify_one();
+    update_tray(&app);
     Ok(emit_view(&app))
 }
 
@@ -321,15 +340,18 @@ fn position_window(app: &AppHandle, win: &WebviewWindow) {
     let (left, top) = (wa.position.x, wa.position.y);
     let (right, bottom) = (left + wa.size.width as i32, top + wa.size.height as i32);
     let (w, h) = ((WINDOW_WIDTH * scale).round() as i32, (height * scale).round() as i32);
-    let (cx, cy) = anchor.unwrap_or((right, bottom));
+    // GNOME's tray lives in the top bar; Windows' in the bottom taskbar.
+    let fallback = if cfg!(target_os = "linux") { (right, top) } else { (right, bottom) };
+    let (cx, cy) = anchor.filter(|&(x, y)| x > 0 || y > 0).unwrap_or(fallback);
     let x = (cx - w / 2).clamp(left + margin, (right - w - margin).max(left + margin));
     let y = if cy > (top + bottom) / 2 { bottom - h - margin } else { top + margin };
     let _ = win.set_position(PhysicalPosition::new(x, y));
 }
 
-fn show_window(app: &AppHandle) {
+pub(crate) fn show_window(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else { return };
     position_window(app, &win);
+    *app.state::<AppState>().last_shown.lock().unwrap() = Instant::now();
     let _ = win.show();
     let _ = win.unminimize();
     let _ = win.set_focus();
@@ -340,7 +362,7 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-fn toggle_window(app: &AppHandle) {
+pub(crate) fn toggle_window(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else { return };
     if win.is_visible().unwrap_or(false) {
         let _ = win.hide();
@@ -350,11 +372,9 @@ fn toggle_window(app: &AppHandle) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open / Abrir", true, None::<&str>)?;
-    let refresh = MenuItem::with_id(app, "refresh", "Refresh / Atualizar", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit / Sair", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &refresh, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = build_tray_menu(app)?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(app.default_window_icon().cloned().expect("app icon"))
@@ -417,15 +437,23 @@ pub fn run() {
                 tray_anchor: Mutex::default(),
                 panel_height: Mutex::new(360.0),
                 last_hidden: Mutex::new(Instant::now() - Duration::from_secs(1)),
+                last_shown: Mutex::new(Instant::now() - Duration::from_secs(1)),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 schedule_changed: tokio::sync::Notify::new(),
             });
+            #[cfg(target_os = "linux")]
+            linux_tray::spawn(app.handle());
+            #[cfg(not(target_os = "linux"))]
             setup_tray(app.handle())?;
             spawn_scheduler(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) => {
+                // Wayland compositors may report a blur right after the window is mapped.
+                if window.state::<AppState>().last_shown.lock().unwrap().elapsed() < Duration::from_millis(500) {
+                    return;
+                }
                 *window.state::<AppState>().last_hidden.lock().unwrap() = Instant::now();
                 let _ = window.hide();
             }
