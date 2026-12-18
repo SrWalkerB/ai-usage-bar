@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage"
-version = "0.2.0"
+version = "0.3.0"
 description = "AI Usage Monitor"
 authors = ["Brendo Walker"]
 edition = "2024"
