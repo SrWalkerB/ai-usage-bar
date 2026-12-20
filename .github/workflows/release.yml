@@ -5,12 +5,17 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build the Linux packages for, e.g. v0.3.0"
+        required: true
 
 permissions:
   contents: write
 
 jobs:
   release-windows:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     environment: prod
     steps:
@@ -39,6 +44,50 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "AI Usage Monitor ${{ github.ref_name }}"
-          releaseBody: "Veja os assets abaixo para baixar o instalador do Windows."
+          releaseBody: "Veja os assets abaixo para baixar o instalador do Windows (.exe) ou os pacotes Linux (.deb / .rpm)."
           releaseDraft: true
           prerelease: false
+
+  release-linux:
+    # Oldest supported Ubuntu, so the .deb/.rpm run on distros with an older glibc.
+    runs-on: ubuntu-22.04
+    environment: prod
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: "AI Usage Monitor ${{ env.TAG }}"
+          releaseBody: "Veja os assets abaixo para baixar o instalador do Windows (.exe) ou os pacotes Linux (.deb / .rpm)."
+          releaseDraft: true
+          prerelease: false
+          args: --bundles deb,rpm

@@ -20,9 +20,13 @@ A small Windows tray app that shows how much of your **Codex** (ChatGPT), **Clau
 
 ## Install
 
-Download the latest installer (`.exe` or `.msi`) from the [Releases page](https://github.com/SrWalkerB/ai-usage-bar/releases), run it, and look for the icon in the system tray. The app updates itself when a new version is published.
+Download the latest package from the [Releases page](https://github.com/SrWalkerB/ai-usage-bar/releases) and look for the icon in the system tray:
 
-> Installers are Windows only for now. On Linux (tested on GNOME with the AppIndicator extension) it runs from source: see [Development](#development).
+- **Windows:** run the `.exe` installer.
+- **Fedora / RHEL / openSUSE:** `sudo dnf install ./AI.Usage.Monitor-<version>-1.x86_64.rpm`
+- **Debian / Ubuntu:** `sudo apt install ./AI.Usage.Monitor_<version>_amd64.deb`
+
+> On GNOME the tray icon needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/) (enabled by default on Fedora and Ubuntu). Left click opens the panel under the top bar; right click opens the menu.
 
 ## Getting started
 
